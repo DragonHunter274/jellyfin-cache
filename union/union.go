@@ -52,7 +52,13 @@ type TaggedInfo struct {
 // without a follow-up Stat call.
 // Files that appear on multiple backends are deduplicated: the entry from
 // the highest-priority backend (lowest Priority number) wins.
-func (u *Union) ListTagged(ctx context.Context, dir string) ([]TaggedInfo, error) {
+//
+// The returned complete flag reports whether every backend answered
+// successfully. When false, the merged result is missing whatever the failed
+// backend(s) would have contributed — callers that cache directory listings
+// must not let such a partial result overwrite a previously complete one, or
+// files unique to the down backend will appear to vanish.
+func (u *Union) ListTagged(ctx context.Context, dir string) ([]TaggedInfo, bool, error) {
 	type result struct {
 		b     backend.Backend
 		infos []backend.Info
@@ -91,7 +97,7 @@ func (u *Union) ListTagged(ctx context.Context, dir string) ([]TaggedInfo, error
 		}
 	}
 	if !anyOK && lastErr != nil {
-		return nil, lastErr
+		return nil, false, lastErr
 	}
 
 	merged := make([]TaggedInfo, 0, len(seen))
@@ -106,7 +112,7 @@ func (u *Union) ListTagged(ctx context.Context, dir string) ([]TaggedInfo, error
 	sort.Slice(merged, func(i, j int) bool {
 		return merged[i].Name < merged[j].Name
 	})
-	return merged, nil
+	return merged, lastErr == nil, nil
 }
 
 // List merges directory listings from all backends.
@@ -115,7 +121,7 @@ func (u *Union) ListTagged(ctx context.Context, dir string) ([]TaggedInfo, error
 // Returns an error only when every backend fails; a partial result from at
 // least one healthy backend is returned without error.
 func (u *Union) List(ctx context.Context, dir string) ([]backend.Info, error) {
-	tagged, err := u.ListTagged(ctx, dir)
+	tagged, _, err := u.ListTagged(ctx, dir)
 	if err != nil {
 		return nil, err
 	}

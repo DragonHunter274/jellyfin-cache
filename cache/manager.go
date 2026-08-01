@@ -561,7 +561,7 @@ func (m *Manager) walkAndScan(ctx context.Context) {
 }
 
 func (m *Manager) walkDir(ctx context.Context, dir string, queued *int64) error {
-	entries, err := m.union.ListTagged(ctx, dir)
+	entries, complete, err := m.union.ListTagged(ctx, dir)
 	if err != nil {
 		if dir == "" {
 			m.log.Error("remote scan: cannot list root directory — check that your rclone_path ends with a colon (e.g. \"storagebox-media:\") and the remote is reachable", "err", err)
@@ -570,7 +570,14 @@ func (m *Manager) walkDir(ctx context.Context, dir string, queued *int64) error 
 		}
 		return nil // don't abort the whole scan for one failed directory
 	}
-	if m.cfg.DirCacheTTL.Duration > 0 {
+	if !complete {
+		// One or more backends failed to list this dir. The merged result is
+		// missing whatever that backend would have contributed — don't let it
+		// overwrite a previously complete cache entry and make those files
+		// appear to vanish. Still recurse below so files on healthy backends
+		// keep getting discovered.
+		m.log.Warn("remote scan: partial listing, leaving dir cache untouched", "dir", dir)
+	} else if m.cfg.DirCacheTTL.Duration > 0 {
 		infos := make([]backend.Info, len(entries))
 		for i, e := range entries {
 			infos[i] = e.Info
@@ -1059,12 +1066,15 @@ func (m *Manager) List(ctx context.Context, dir string) ([]backend.Info, error) 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	tagged, err := m.union.ListTagged(ctx, dir)
+	tagged, complete, err := m.union.ListTagged(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	infos := taggedToInfos(tagged)
-	if m.cfg.DirCacheTTL.Duration > 0 {
+	// Only cache complete listings. A partial one (some backend down) is the
+	// best we can return right now, but caching it would pin the gap for a
+	// full TTL instead of retrying as soon as the next access comes in.
+	if complete && m.cfg.DirCacheTTL.Duration > 0 {
 		m.dirMu.Lock()
 		m.storeDirCacheLocked(dir, infos)
 		m.dirMu.Unlock()
@@ -1087,11 +1097,20 @@ func (m *Manager) List(ctx context.Context, dir string) ([]backend.Info, error) 
 func (m *Manager) refreshDirCache(dir string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	tagged, err := m.union.ListTagged(ctx, dir)
+	tagged, complete, err := m.union.ListTagged(ctx, dir)
 	m.dirMu.Lock()
 	delete(m.dirRefreshing, dir)
 	if err != nil {
 		m.dirMu.Unlock()
+		return
+	}
+	if !complete {
+		// A backend failed but at least one other answered. The merged result
+		// is missing whatever the failed backend would have contributed —
+		// keep serving the previously cached (complete) listing rather than
+		// overwriting it and making those files disappear from Jellyfin.
+		m.dirMu.Unlock()
+		m.log.Warn("dir cache refresh: partial listing, keeping previous entry", "dir", dir)
 		return
 	}
 	infos := taggedToInfos(tagged)
