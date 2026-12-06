@@ -196,7 +196,7 @@ func (fs *FS) OpenFile(filename string, flag int, perm os.FileMode) (billy.File,
 func (fs *FS) Stat(filename string) (os.FileInfo, error) {
 	filename = clean(filename)
 	if filename == "" {
-		return &fileInfo{name: ".", modTime: time.Now(), isDir: true}, nil
+		return &fileInfo{name: ".", modTime: fs.mgr.DirModTime(""), isDir: true}, nil
 	}
 	// In-progress writes: return current accumulated size so NFS WRITE's
 	// pre-op stat succeeds before the file is flushed to the backend.
@@ -206,7 +206,7 @@ func (fs *FS) Stat(filename string) (os.FileInfo, error) {
 	// Check knownDirs first: backend.Stat answers "is this a dir?" by listing
 	// its contents, so we must avoid manager.Stat entirely for known directories.
 	if fs.mgr.IsKnownDir(filename) {
-		return &fileInfo{name: path.Base(filename), modTime: time.Now(), isDir: true}, nil
+		return &fileInfo{name: path.Base(filename), modTime: fs.mgr.DirModTime(filename), isDir: true}, nil
 	}
 	rec, err := fs.mgr.Stat(fs.ctx, filename)
 	if err == nil {
@@ -214,7 +214,7 @@ func (fs *FS) Stat(filename string) (os.FileInfo, error) {
 	}
 	// Not a known file — check whether it is a directory (populates knownDirs).
 	if _, listErr := fs.mgr.List(fs.ctx, filename); listErr == nil {
-		return &fileInfo{name: path.Base(filename), modTime: time.Now(), isDir: true}, nil
+		return &fileInfo{name: path.Base(filename), modTime: fs.mgr.DirModTime(filename), isDir: true}, nil
 	}
 	return nil, err
 }
@@ -253,7 +253,12 @@ func (fs *FS) ReadDir(p string) ([]os.FileInfo, error) {
 	}
 	out := make([]os.FileInfo, len(infos))
 	for i, info := range infos {
-		out[i] = backendInfoToFileInfo(info)
+		fi := backendInfoToFileInfo(info)
+		if info.IsDir {
+			// Must match Stat so the client doesn't see the mtime flap.
+			fi.(*fileInfo).modTime = fs.mgr.DirModTime(clean(info.Path))
+		}
+		out[i] = fi
 	}
 	return out, nil
 }

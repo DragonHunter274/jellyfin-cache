@@ -40,6 +40,12 @@ type Manager struct {
 	dirCache      map[string]dirCacheEntry
 	dirRefreshing map[string]bool // dirs with a background refresh in flight
 	knownDirs     map[string]bool // paths confirmed to be directories (never expires)
+	// dirMtime is the mtime reported for each directory.  It must stay stable
+	// while the listing is unchanged: Linux NFS clients restart READDIR from
+	// cookie 0 whenever the directory's mtime changes between replies, so a
+	// moving mtime makes any multi-page listing loop forever.
+	dirMtime  map[string]time.Time
+	startTime time.Time // fallback mtime for dirs not yet listed
 
 	// Negative cache: paths confirmed absent from all backends.
 	//
@@ -130,6 +136,8 @@ func NewManager(cfg config.CacheConfig, u *union.Union, logger *slog.Logger) (*M
 		dirCache:      make(map[string]dirCacheEntry),
 		dirRefreshing: make(map[string]bool),
 		knownDirs:     make(map[string]bool),
+		dirMtime:      make(map[string]time.Time),
+		startTime:     time.Now(),
 		negCache:      make(map[string]time.Time),
 		scanSem:       make(chan struct{}, cfg.ScanWorkers),
 		dlLocks:     make(map[string]*downloadLock),
@@ -1168,6 +1176,11 @@ func (m *Manager) scheduleSubdirWarm(dir string) {
 // It also persists the entry to BoltDB asynchronously so restarts are fast.
 func (m *Manager) storeDirCacheLocked(dir string, infos []backend.Info) {
 	entry := dirCacheEntry{infos: infos, expires: time.Now().Add(m.cfg.DirCacheTTL.Duration)}
+	if _, ok := m.dirMtime[dir]; !ok {
+		m.dirMtime[dir] = m.initialDirMtime(infos)
+	} else if prev, ok := m.dirCache[dir]; !ok || !samePaths(prev.infos, infos) {
+		m.dirMtime[dir] = time.Now()
+	}
 	m.dirCache[dir] = entry
 	for _, info := range infos {
 		if info.IsDir {
@@ -1194,6 +1207,7 @@ func (m *Manager) loadPersistedDirCache() {
 	defer m.dirMu.Unlock()
 	for dir, e := range entries {
 		m.dirCache[dir] = dirCacheEntry{infos: e.Infos, expires: e.Expires}
+		m.dirMtime[dir] = m.initialDirMtime(e.Infos)
 		for _, info := range e.Infos {
 			if info.IsDir {
 				m.knownDirs[info.Path] = true
@@ -1201,6 +1215,48 @@ func (m *Manager) loadPersistedDirCache() {
 		}
 	}
 	m.log.Info("pre-warmed dir cache from persistent store", "dirs", len(entries))
+}
+
+// DirModTime returns a stable mtime for dir that only changes when its
+// listing changes.
+func (m *Manager) DirModTime(dir string) time.Time {
+	m.dirMu.RLock()
+	t, ok := m.dirMtime[dir]
+	m.dirMu.RUnlock()
+	if !ok {
+		return m.startTime
+	}
+	return t
+}
+
+// initialDirMtime derives a directory's mtime from its newest entry.
+func (m *Manager) initialDirMtime(infos []backend.Info) time.Time {
+	var t time.Time
+	for _, info := range infos {
+		if info.ModTime.After(t) {
+			t = info.ModTime
+		}
+	}
+	if t.IsZero() {
+		return m.startTime
+	}
+	return t
+}
+
+func samePaths(a, b []backend.Info) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(a))
+	for _, info := range a {
+		seen[info.Path] = struct{}{}
+	}
+	for _, info := range b {
+		if _, ok := seen[info.Path]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // IsKnownDir reports whether path has been observed as a directory in any
@@ -1254,6 +1310,7 @@ func (m *Manager) invalidateDirCache(path string) {
 	}
 	m.dirMu.Lock()
 	delete(m.dirCache, dir)
+	m.dirMtime[dir] = time.Now()
 	m.dirMu.Unlock()
 }
 

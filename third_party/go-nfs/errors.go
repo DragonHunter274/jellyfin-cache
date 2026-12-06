@@ -118,6 +118,24 @@ func (r *RPCMismatchError) MarshalBinary() (data []byte, err error) {
 	return resp[:], nil
 }
 
+// ResponseCodeProgUnavailableError is an RPCError
+type ResponseCodeProgUnavailableError struct {
+}
+
+// Code for ResponseCodeProgUnavailableError
+func (r *ResponseCodeProgUnavailableError) Code() ResponseCode {
+	return ResponseCodeProgUnavailable
+}
+
+func (r *ResponseCodeProgUnavailableError) Error() string {
+	return "The requested program is not exported"
+}
+
+// MarshalBinary - this error has no associated body
+func (r *ResponseCodeProgUnavailableError) MarshalBinary() (data []byte, err error) {
+	return []byte{}, nil
+}
+
 // ResponseCodeProcUnavailableError is an RPCError
 type ResponseCodeProcUnavailableError struct {
 }

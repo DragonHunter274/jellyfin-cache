@@ -85,7 +85,8 @@ func mountNFS(server, target, port string, readonly bool) error {
 	if err != nil {
 		return fmt.Errorf("resolving %q: %w", server, err)
 	}
-	opts := fmt.Sprintf("addr=%s,port=%s,mountport=%s,nfsvers=3,proto=tcp,mountproto=tcp,nolock", addrs[0], port, port)
+	// noacl: go-nfs doesn't serve the NFS_ACL side program, so skip the probe.
+	opts := fmt.Sprintf("addr=%s,port=%s,mountport=%s,nfsvers=3,proto=tcp,mountproto=tcp,nolock,noacl", addrs[0], port, port)
 	if readonly {
 		opts += ",ro"
 	}
